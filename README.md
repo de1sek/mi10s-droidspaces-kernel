@@ -3,6 +3,15 @@
 在**原厂内核配置**上叠加最小的 Droidspaces 配置层，产出可直接替换 `boot.img` 中 kernel 段的 `Image`。
 目标设备：Xiaomi Mi 10S（`thyme`，SM8250），MIUI `V14.0.6.0.TGACNXM`（Android 13，API 33）。
 
+## 配套模块
+
+本内核项目用于 Mi 10S（thyme）上的 Droidspaces 环境，配套使用以下两个独立仓库中的模块：
+
+| 模块 | 在本项目中的用途 | 发布 |
+| --- | --- | --- |
+| [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config) | 以 `enable_sysvipc_ipv6nat=1` 构建内核时必须安装。纯 Zygisk 模块，通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `compatibility_matrix.3..7.xml` 的读取，把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改为 `y`，避免开机弹窗；不使用 `system/etc/vintf` 挂载载荷，不会在 `/proc/*/mountinfo` 留下挂载点。 | [v2.0](https://github.com/jingbohi/vintf-kernel-config/releases/tag/v2.0) |
+| [Treat Wheel Zygisk（修补版 fork）](https://github.com/jingbohi/Treat-Wheel-Zygisk) | 同一套 Mi 10S Zygisk 环境使用的隐藏模块。基于上游 `v0.0.11` 的最小修补版，修复 zygote 重启后 companion 缓存的 Bionic TLS `mnt_line` 地址失效而触发的 `memcpy` SIGSEGV（表现为 Duck Detector 启动崩溃）；保留上游 AGPL-3.0 许可。 | [v0.0.11-patched](https://github.com/jingbohi/Treat-Wheel-Zygisk/releases/tag/v0.0.11-patched) |
+
 ## 一、基线
 
 | 项 | 值 |
@@ -21,7 +30,7 @@
 | --- | --- |
 | 配置基线 | 直接使用 `thyme_defconfig`（原厂配置转储），不换树、不改硬件驱动 |
 | 容器层 | `USER_NS=y`、`CFS_BANDWIDTH=y`、`CGROUP_NET_PRIO=y`、`POSIX_MQUEUE`、各 namespace、`CGROUP_DEVICE/PIDS`、`DEVTMPFS`、`OVERLAY_FS`、`VETH/BRIDGE/MACVLAN`、`NF_TABLES`、`IP_NF_TARGET_MASQUERADE` |
-| 保持关闭 | 默认 `SYSVIPC=n`、`IP6_NF_NAT=n`、`NF_NAT_IPV6=n`、`IP6_NF_TARGET_MASQUERADE=n`（见第四节）；输入 `enable_sysvipc_ipv6nat=1` 时改为全开（需 APatch VINTF 模块） |
+| 保持关闭 | 默认 `SYSVIPC=n`、`IP6_NF_NAT=n`、`NF_NAT_IPV6=n`、`IP6_NF_TARGET_MASQUERADE=n`（见第四节）；输入 `enable_sysvipc_ipv6nat=1` 时改为全开（需配套的 [VINTF Kernel Config](https://github.com/jingbohi/vintf-kernel-config) Zygisk 模块） |
 | 版本串 | `LOCALVERSION="-perf-g9d90dd04aa7c"` + 空 `.scmversion`，`uname -r` 与原厂一致 |
 | 安全特性 | 关闭 `RELR`、`RANDOMIZE_BASE`（KASLR），与原厂构建一致 |
 | CRC | 打 `03-allow-crc-mismatch.patch`，原厂 vendor `.ko` 的符号 CRC 不符时只告警、不拒绝加载 |
@@ -50,7 +59,7 @@ disable_relr         = 1
 disable_kaslr        = 1
 allow_config_drift   = 1
 disable_arm64_hardening = 0
-enable_sysvipc_ipv6nat   = 0     # 1 = 打开 SYSVIPC + IPv6 NAT（必须配 APatch 模块）
+enable_sysvipc_ipv6nat   = 0     # 1 = 打开 SYSVIPC + IPv6 NAT（必须配 VINTF Zygisk 模块）
 qemu_probe           = 0     # 必须为 0，探测镜像不可刷机
 ```
 
@@ -60,8 +69,9 @@ qemu_probe           = 0     # 必须为 0，探测镜像不可刷机
 - `enable_sysvipc_ipv6nat=1`：为容器打开 `SYSVIPC=y`、`IP6_NF_NAT=y`、`NF_NAT_IPV6=y`、
   `IP6_NF_TARGET_MASQUERADE=y`。这两项（`SYSVIPC`、`IP6_NF_NAT`）必然违反 Android 13 FCM，
   所以 `check_fcm.py --allow-relaxed` 只放行这两项、其余 249 项仍严格校验；
-  **刷机时必须同时安装 APatch 模块**覆盖 `/system/etc/vintf/compatibility_matrix.*.xml`
-  （把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改成 `y`），否则开机会弹
+  **刷机时必须同时安装配套的纯 Zygisk 模块 [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config)**，
+  通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `/system/etc/vintf/compatibility_matrix.*.xml`
+  的读取（把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改成 `y`），否则开机会弹
   “There's an internal problem with your device”。`publish_release=1` 时不要打开这个选项。
 
 本地等价命令：

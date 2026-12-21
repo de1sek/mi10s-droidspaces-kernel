@@ -12,7 +12,8 @@ set -euo pipefail
 : "${REPO_ROOT:?REPO_ROOT not set}"
 DEFCONFIG="${DEFCONFIG:-stock/thyme_stock_defconfig}"
 # 1 = 打开 SYSVIPC + IPv6 NAT（ip6tables nat / MASQUERADE）。这两项违反 Android 13
-# FCM（要求 n），必须配合 APatch 模块覆盖 compatibility_matrix.*.xml 才能不弹窗。
+# FCM（要求 n），必须配合 jingbohi/vintf-kernel-config Zygisk 模块在内存中
+# 重定向 compatibility_matrix.*.xml 的读取才能不弹窗。
 ENABLE_SYSVIPC_IPV6NAT="${ENABLE_SYSVIPC_IPV6NAT:-0}"
 
 # 原厂：CONFIG_LOCALVERSION="-perf" + LOCALVERSION_AUTO=y + git 提交 9d90dd04aa7c
@@ -137,8 +138,9 @@ section "2. 叠加 Droidspaces non-GKI 配置（官方清单）"
 # 原厂内核实测就是这两个 n（IPv4 NAT 的 IP_NF_TARGET_MASQUERADE 仍为 y）。
 # IPv6 NAT 只是 Droidspaces 的 OPTIONAL 项，容器实际走 IPv4 MASQUERADE。
 # 当 ENABLE_SYSVIPC_IPV6NAT=1 时改为打开 SYSVIPC 与 IPv6 NAT（ip6tables nat /
-# MASQUERADE）；此时内核必然违反 FCM，需要配合 APatch 模块覆盖
-# /system/etc/vintf/compatibility_matrix.*.xml 里的 kernel 要求来消除开机弹窗。
+# MASQUERADE）；此时内核必然违反 FCM，需要配合 jingbohi/vintf-kernel-config
+# Zygisk 模块在内存中重定向 /system/etc/vintf/compatibility_matrix.*.xml 里的
+# kernel 要求来消除开机弹窗。
 # 默认分支末尾用 -d 再钉一次，防止 defconfig / select 把它们重新拉回 y。
 "$KCFG" --file "$CFG" \
     -e SYSCTL \
@@ -221,7 +223,7 @@ section "2. 叠加 Droidspaces non-GKI 配置（官方清单）"
     -d ANDROID_PARANOID_NETWORK
 
 if [ "$ENABLE_SYSVIPC_IPV6NAT" = "1" ]; then
-    # 容器需要 SysV IPC 与 IPv6 NAT；内核配置会违反 FCM，必须配 APatch 模块。
+    # 容器需要 SysV IPC 与 IPv6 NAT；内核配置会违反 FCM，必须配 VINTF Zygisk 模块。
     "$KCFG" --file "$CFG" \
         -e SYSVIPC \
         -e IP6_NF_NAT \
@@ -375,7 +377,7 @@ section "6. 断言：容器网络 / SysV 选项状态"
 #   原厂内核同样是 n。违反时 VintfObject.verifyWithoutAvb() 返回 1，
 #   开机会弹出 "There's an internal problem with your device"。
 #   注意 =m 也算违反（tristate 必须严格等于 n）。
-#   ENABLE_SYSVIPC_IPV6NAT=1 时反过来要求这四项全为 y（配 APatch 模块）。
+#   ENABLE_SYSVIPC_IPV6NAT=1 时反过来要求这四项全为 y（配 VINTF Zygisk 模块）。
 for s in ANDROID_PARANOID_NETWORK PERF_HUMANTASK; do
     if grep -qxE "CONFIG_${s}=(y|m)" "$CFG"; then
         echo "ERROR: CONFIG_${s} 应关闭，但被 Kconfig 重新打开了"
@@ -389,7 +391,7 @@ if [ "$ENABLE_SYSVIPC_IPV6NAT" = "1" ]; then
             echo "ERROR: CONFIG_${s} 应为 y（ENABLE_SYSVIPC_IPV6NAT=1），但未生效"
             exit 1
         fi
-        echo "  OK: CONFIG_${s}=y（需要 APatch VINTF 模块屏蔽开机弹窗）"
+        echo "  OK: CONFIG_${s}=y（需要 VINTF Zygisk 模块屏蔽开机弹窗）"
     done
 else
     for s in SYSVIPC IP6_NF_NAT IP6_NF_TARGET_MASQUERADE NF_NAT_IPV6; do
@@ -421,7 +423,7 @@ section "7.5 框架兼容矩阵核对（Android 13 FCM level 5）"
 # 在 CI 里跑可以避免「编完刷机才发现弹窗」。
 if [ "$ENABLE_SYSVIPC_IPV6NAT" = "1" ]; then
     echo "  注意: ENABLE_SYSVIPC_IPV6NAT=1，放行 CONFIG_SYSVIPC=y / CONFIG_IP6_NF_NAT=y"
-    echo "        这两项 FCM 违例必须由 APatch 模块覆盖 compatibility_matrix.*.xml 屏蔽"
+    echo "        这两项 FCM 违例必须由 VINTF Zygisk 模块重定向 compatibility_matrix.*.xml 屏蔽"
     python3 "$REPO_ROOT/scripts/check_fcm.py" "$CFG" --allow-relaxed \
         || { echo "ERROR: 内核配置与设备 FCM 不一致（且超出放行范围），开机会弹出 internal problem 对话框"; exit 1; }
 else

@@ -15,8 +15,9 @@ is used, so the check also works inside CI where the phone is not reachable.
 
 --allow-relaxed allows CONFIG_SYSVIPC=y and CONFIG_IP6_NF_NAT=y (for containers
 that need SysV IPC / IPv6 NAT).  Those two deliberately violate FCM and require
-the APatch VINTF module that overrides compatibility_matrix.*.xml to keep the
-boot dialog away.  Any other mismatch still fails.
+the jingbohi/vintf-kernel-config Zygisk module, which redirects reads of
+compatibility_matrix.*.xml in memory to keep the boot dialog away.  Any other
+mismatch still fails.
 """
 import argparse
 import os
@@ -75,7 +76,7 @@ def main():
                     metavar="KEY=VALUE", help="override a config value before checking")
     ap.add_argument("--allow-relaxed", action="store_true",
                     help="allow CONFIG_SYSVIPC=y and CONFIG_IP6_NF_NAT=y "
-                         "(requires the APatch VINTF module)")
+                         "(requires the jingbohi/vintf-kernel-config Zygisk module)")
     args = ap.parse_args()
 
     cfg = parse_config(args.config)
@@ -98,7 +99,7 @@ def main():
             bad.append((key, want, have))
 
     if relaxed:
-        print(f"  已放行: {len(relaxed)} 项（容器功能，需要 APatch VINTF 模块屏蔽开机弹窗）")
+        print(f"  已放行: {len(relaxed)} 项（容器功能，需要 VINTF Zygisk 模块屏蔽开机弹窗）")
         for key, want, have in relaxed:
             print(f"    ~ {key:<40} FCM要求={want:<24} 实际={have}")
 
@@ -111,8 +112,8 @@ def main():
         return 1
 
     if relaxed:
-        print("  OK: 除放行项外全部满足；必须安装 APatch VINTF 模块覆盖 "
-              "compatibility_matrix.*.xml，否则开机仍会弹窗")
+        print("  OK: 除放行项外全部满足；必须安装 jingbohi/vintf-kernel-config "
+              "Zygisk 模块重定向 compatibility_matrix.*.xml，否则开机仍会弹窗")
     else:
         print("  OK: 全部满足，VintfObject.verifyWithoutAvb() 应返回 0")
     return 0

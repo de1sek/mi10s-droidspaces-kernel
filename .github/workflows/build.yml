@@ -40,7 +40,7 @@ on:
         required: false
         default: '0'
       enable_sysvipc_ipv6nat:
-        description: 'Enable SYSVIPC + IPv6 NAT (violates Android 13 FCM; requires the APatch VINTF module to suppress the boot dialog) (1=yes)'
+        description: 'Enable SYSVIPC + IPv6 NAT (violates Android 13 FCM; requires the jingbohi/vintf-kernel-config Zygisk module to suppress the boot dialog) (1=yes)'
         required: false
         default: '0'
       qemu_probe:
