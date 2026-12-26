@@ -30,7 +30,7 @@
 | --- | --- |
 | 配置基线 | 直接使用 `thyme_defconfig`（原厂配置转储），不换树、不改硬件驱动 |
 | 容器层 | `USER_NS=y`、`CFS_BANDWIDTH=y`、`CGROUP_NET_PRIO=y`、`POSIX_MQUEUE`、各 namespace、`CGROUP_DEVICE/PIDS`、`DEVTMPFS`、`OVERLAY_FS`、`VETH/BRIDGE/MACVLAN`、`NF_TABLES`、`IP_NF_TARGET_MASQUERADE` |
-| 保持关闭 | 默认 `SYSVIPC=n`、`IP6_NF_NAT=n`、`NF_NAT_IPV6=n`、`IP6_NF_TARGET_MASQUERADE=n`（见第四节）；输入 `enable_sysvipc_ipv6nat=1` 时改为全开（需配套的 [VINTF Kernel Config](https://github.com/jingbohi/vintf-kernel-config) Zygisk 模块） |
+| 默认关闭 / 可选开启 | 默认 `SYSVIPC=n`、`IP6_NF_NAT=n`、`NF_NAT_IPV6=n`、`IP6_NF_TARGET_MASQUERADE=n`（与原厂一致，见第四节）；**不是必须关闭**——输入 `enable_sysvipc_ipv6nat=1` 可附带条件开启为 `y`，但必须配合配套的 [VINTF Kernel Config](https://github.com/jingbohi/vintf-kernel-config) Zygisk 模块 |
 | 版本串 | `LOCALVERSION="-perf-g9d90dd04aa7c"` + 空 `.scmversion`，`uname -r` 与原厂一致 |
 | 安全特性 | 关闭 `RELR`、`RANDOMIZE_BASE`（KASLR），与原厂构建一致 |
 | CRC | 打 `03-allow-crc-mismatch.patch`，原厂 vendor `.ko` 的符号 CRC 不符时只告警、不拒绝加载 |
@@ -59,20 +59,22 @@ disable_relr         = 1
 disable_kaslr        = 1
 allow_config_drift   = 1
 disable_arm64_hardening = 0
-enable_sysvipc_ipv6nat   = 0     # 1 = 打开 SYSVIPC + IPv6 NAT（必须配 VINTF Zygisk 模块）
+enable_sysvipc_ipv6nat   = 0     # 默认 0；1 = 附带条件开启 SYSVIPC + IPv6 NAT（必须配 VINTF Kernel Config Zygisk 模块，见第四节）
 qemu_probe           = 0     # 必须为 0，探测镜像不可刷机
 ```
 
 - `allow_config_drift=1`：仓库里的 `config/stock-4.19.157-thyme.config` 是另一棵树的原厂配置，
   与 PE thyme 基线不匹配，该保真门禁对本基线无效；改回 `0` 会在配置阶段失败。
 - FCM 门禁不受 `allow_config_drift` 影响，始终生效（配置阶段 + 编译后各检查一次）。
-- `enable_sysvipc_ipv6nat=1`：为容器打开 `SYSVIPC=y`、`IP6_NF_NAT=y`、`NF_NAT_IPV6=y`、
-  `IP6_NF_TARGET_MASQUERADE=y`。这两项（`SYSVIPC`、`IP6_NF_NAT`）必然违反 Android 13 FCM，
+- `enable_sysvipc_ipv6nat=1`：**可选（非必须关闭 NAT）**，为容器打开 `SYSVIPC=y`、`IP6_NF_NAT=y`、`NF_NAT_IPV6=y`、
+  `IP6_NF_TARGET_MASQUERADE=y`。这两项（`SYSVIPC`、`IP6_NF_NAT`）违反 Android 13 FCM，
   所以 `check_fcm.py --allow-relaxed` 只放行这两项、其余 249 项仍严格校验；
   **刷机时必须同时安装配套的纯 Zygisk 模块 [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config)**，
   通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `/system/etc/vintf/compatibility_matrix.*.xml`
-  的读取（把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改成 `y`），否则开机会弹
-  “There's an internal problem with your device”。`publish_release=1` 时不要打开这个选项。
+  的读取（把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改成 `y`），使 `VintfObject.verifyWithoutAvb()` 返回 0；
+  否则开机会弹 “There's an internal problem with your device”（本机 MIUI 改写了 `isBuildConsistent()` 未必弹窗，但校验会返回 1）。
+  未安装该模块时请保持默认 `0`。CI 自动发布流程目前仍按 `enable_sysvipc_ipv6nat=0` 构建，
+  开启此选项时不要用 `publish_release=1`，需单独构建产物。
 
 本地等价命令：
 
@@ -86,19 +88,31 @@ gh workflow run build.yml `
   -f allow_config_drift=1 -f disable_arm64_hardening=0 -f enable_sysvipc_ipv6nat=0 -f qemu_probe=0
 ```
 
-## 四、为什么 SYSVIPC / IPv6 NAT 必须为 n
+## 四、SYSVIPC / IPv6 NAT：默认关闭，可附带条件开启
 
 Android 13 的 `Build.isBuildConsistent()` 在 Treble 设备上等价于
 `VintfObject.verifyWithoutAvb() == 0`，它用 `/system/etc/vintf/compatibility_matrix.5.xml`
 里 `<kernel version="4.19.110" level="5">` 的 **251 项**逐项核对内核配置。
-`SYSVIPC` 与 `IP6_NF_NAT` 在原厂内核里都是 `n`，早期版本为了容器打开后，开机就会弹
-“There's an internal problem with your device”。
+`SYSVIPC` 与 `IP6_NF_NAT` 在原厂内核里都是 `n`，直接打开会让 `verifyWithoutAvb()` 返回 1，
+开机可能弹 “There's an internal problem with your device”。
 
+**这不是“必须关闭 NAT”**：两项默认保持原厂的 `n`，按需可用 `enable_sysvipc_ipv6nat=1` 条件开启，
+代价是必须配套 VINTF 模块（见下）。
+
+- **默认 `enable_sysvipc_ipv6nat=0`**：`SYSVIPC=n`、`IP6_NF_NAT=n`、`NF_NAT_IPV6=n`、
+  `IP6_NF_TARGET_MASQUERADE=n`，251 项 FCM 全部满足，无需任何模块。
+  此模式下容器 IPv4 NAT 正常；依赖 SysV 共享内存的程序（如 PostgreSQL 默认配置）会失败，
+  Ubuntu 24.04 Minimal + systemd 无影响。
+- **可选 `enable_sysvipc_ipv6nat=1`**：打开 `SYSVIPC=y`、`IP6_NF_NAT=y`、`NF_NAT_IPV6=y`、
+  `IP6_NF_TARGET_MASQUERADE=y`，适用于需要 SysV IPC 或容器 IPv6 NAT（`ip6tables -t nat`、
+  MASQUERADE）的场景。`CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 与 FCM 要求冲突，
+  `check_fcm.py --allow-relaxed` 只放行这两项、其余 249 项仍严格校验。
+- **开启时必装配套的纯 Zygisk 模块 [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config)**（v2.0，通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `compatibility_matrix.{3..7}.xml` 的读取）：只把这两项的要求从 `n` 改成 `y`，使 `VintfObject.verifyWithoutAvb()` 返回 0；已真机验证（`SYSVIPC=y`、`IP6_NF_NAT=y`、`ip6tables -t nat` 正常、Droidspaces `ipv6_nat=1`、TWRP 可进）。不装模块时 `verifyWithoutAvb()` 返回 1（本机 MIUI 改写了 `isBuildConsistent()` 未必弹窗，但状态不干净）。
+- **回退注意**：从开启版回退到默认 / 原厂 / P8 内核（这两项为 `n`）前，先在 Zygisk 管理器里禁用或删除该模块，否则矩阵要求 `y`、内核为 `n`，`verifyWithoutAvb()` 又会返回 1。
 - 仓库内置 `config/fcm-4.19.110-level5.txt`（251 项要求），`scripts/check_fcm.py` 做比对，
   配置阶段和编译后都会跑；不满足直接编译失败。
-- IPv6 NAT 只是 Droidspaces 的 `OPTIONAL` 项，容器 `--net=nat` 走 IPv4 MASQUERADE，不受影响。
-- `SYSVIPC=n` 与原厂一致；容器里依赖 SysV 共享内存的程序（如 PostgreSQL 默认配置）会失败，
-  Ubuntu 24.04 Minimal + systemd 无影响。
+- 需要额外 IPv6 NAT 时才开 `enable_sysvipc_ipv6nat=1`；仅 IPv4 容器网络用默认模式即可
+  （IPv6 NAT 只是 Droidspaces 的 `OPTIONAL` 项）。
 
 ## 五、已验证结果
 
