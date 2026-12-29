@@ -9,7 +9,7 @@
 
 | 模块 | 在本项目中的用途 | 发布 |
 | --- | --- | --- |
-| [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config) | 以 `enable_sysvipc_ipv6nat=1` 构建内核时必须安装。纯 Zygisk 模块，通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `compatibility_matrix.3..7.xml` 的读取，把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改为 `y`，避免开机弹窗；不使用 `system/etc/vintf` 挂载载荷，不会在 `/proc/*/mountinfo` 留下挂载点。 | [v2.0](https://github.com/jingbohi/vintf-kernel-config/releases/tag/v2.0) |
+| [VINTF Kernel Config (SYSVIPC + IPv6 NAT)](https://github.com/jingbohi/vintf-kernel-config) | 以 `enable_sysvipc_ipv6nat=1` 构建内核时必须安装。纯 Zygisk 模块，通过 ReZygisk 等 Zygisk 实现在内存中重定向 `libvintf.so` 对 `compatibility_matrix.3..7.xml` 的读取，把 `CONFIG_SYSVIPC` / `CONFIG_IP6_NF_NAT` 的要求从 `n` 改为 `y`，避免开机弹窗；不使用 `system/etc/vintf` 挂载载荷，不会在 `/proc/*/mountinfo` 留下挂载点。v2.0 对 Bangcle 加固的银行 App（农行 `com.android.bankabc`、中国银行/建设银行 `com.chinamworld.*`）和 Duck Detector 跳过注入并卸载模块库，避免其 `/proc/self/maps` 出现模块映射而触发反篡改崩溃。 | [v2.0](https://github.com/jingbohi/vintf-kernel-config/releases/tag/v2.0) |
 | [Treat Wheel Zygisk（修补版 fork）](https://github.com/jingbohi/Treat-Wheel-Zygisk) | 同一套 Mi 10S Zygisk 环境使用的隐藏模块。基于上游 `v0.0.11` 的最小修补版，修复 zygote 重启后 companion 缓存的 Bionic TLS `mnt_line` 地址失效而触发的 `memcpy` SIGSEGV（表现为 Duck Detector 启动崩溃）；保留上游 AGPL-3.0 许可。 | [v0.0.11-patched](https://github.com/jingbohi/Treat-Wheel-Zygisk/releases/tag/v0.0.11-patched) |
 
 ## 一、基线
