@@ -4,65 +4,81 @@ on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: 'Kernel source repo'
+        description: '4.19.157 内核仓库（README 基线，不要改成 4.19.113）'
         required: false
-        default: 'https://github.com/bcggxx/android_kernel_xiaomi_moon_sm8250'
+        default: 'https://github.com/PixelExperience-Devices/kernel_xiaomi_thyme'
       kernel_branch:
-        description: 'Kernel source commit SHA or branch'
+        description: '内核 commit（thirteen / bc9f46d，SUBLEVEL 必须是 157）'
         required: false
-        default: '931792aa4683961ed6457e577477d68f164e779b'
+        default: 'bc9f46dca6f2d608578180543cc2ff9ee5ee8a82'
       defconfig:
-        description: 'Defconfig (stock config baseline)'
+        description: 'Defconfig，相对 arch/arm64/configs'
         required: false
-        default: 'stock/thyme_stock_defconfig'
+        default: 'thyme_defconfig'
+      camera_repo:
+        description: 'MIUI 12 可用的相机驱动来源（只取 camera-dxo，不拿它的 Makefile）'
+        required: false
+        default: 'https://github.com/de1sek/LiuXing-thyme-4.19.113'
+      camera_ref:
+        description: '相机驱动的分支或 commit'
+        required: false
+        default: 'sukisu-nova'
+      camera_variant:
+        description: 'techpack 下的相机目录名'
+        required: false
+        default: 'camera-dxo'
+      swap_camera:
+        description: '用上面的相机驱动替换 techpack/camera（1=是，MIUI 12 必须为 1）'
+        required: false
+        default: '1'
       allow_crc_mismatch:
-        description: 'Load stock vendor modules even when symbol CRCs differ (1=yes)'
+        description: '厂商 ko 的 CRC 不一致时仍允许加载（1=是）'
         required: false
         default: '1'
       droidspaces_layer:
-        description: 'Apply the Droidspaces config layer (0 = pure stock config, diagnostic)'
+        description: '套用 Droidspaces 配置层（0=纯基线，仅排查用）'
         required: false
         default: '1'
       disable_relr:
-        description: 'Disable CONFIG_RELR to match the stock build (1=yes)'
+        description: '关闭 CONFIG_RELR，与原厂一致（1=是）'
         required: false
         default: '1'
       disable_kaslr:
-        description: 'Disable CONFIG_RANDOMIZE_BASE (1=yes, matches this tree own thyme config)'
+        description: '关闭 CONFIG_RANDOMIZE_BASE（1=是）'
         required: false
         default: '1'
       allow_config_drift:
-        description: 'Skip the stock-fidelity gate (1=yes, diagnostic builds only)'
+        description: '跳过与 stock-4.19.157-thyme.config 的一致性门禁。PE 基线必须为 1，否则 configure 失败'
         required: false
-        default: '0'
+        default: '1'
       disable_arm64_hardening:
-        description: 'Disable SW_TTBR0_PAN / HARDEN_BRANCH_PREDICTOR / HARDEN_EL2_VECTORS (1=yes)'
+        description: '关闭 SW_TTBR0_PAN / HARDEN_BRANCH_PREDICTOR / HARDEN_EL2_VECTORS（1=是）'
         required: false
         default: '0'
       enable_sysvipc_ipv6nat:
-        description: 'Enable SYSVIPC + IPv6 NAT (violates Android 13 FCM; requires the jingbohi/vintf-kernel-config Zygisk module to suppress the boot dialog) (1=yes)'
+        description: '打开 SYSVIPC + IPv6 NAT（违反 Android 13 FCM，需配套 Zygisk 模块）（1=是）'
         required: false
         default: '0'
       qemu_probe:
-        description: 'Enable PL011 console so the image can be booted in local QEMU (1=yes, never flash this)'
+        description: '打开 PL011，只给本地 QEMU。1=禁止刷机、禁止发布'
         required: false
         default: '0'
       publish_release:
-        description: 'Repack boot.img and publish a no-root release (1=yes; refused when qemu_probe=1)'
+        description: '重打包 boot.img 并发布无 root release（qemu_probe=1 时拒绝）'
         required: false
         default: '0'
       version:
-        description: 'Release tag in vX.Y.Z form (default v1.0.0; bump it for every new release)'
+        description: 'Release 标签，形如 vX.Y.Z。每次发布都要换新标签'
         required: false
         default: 'v1.0.0'
 
 concurrency:
-  group: thyme-${{ inputs.kernel_branch }}-${{ inputs.defconfig }}-${{ inputs.droidspaces_layer }}-${{ inputs.allow_crc_mismatch }}-${{ inputs.disable_relr }}-${{ inputs.disable_kaslr }}-${{ inputs.allow_config_drift }}-${{ inputs.disable_arm64_hardening }}-${{ inputs.enable_sysvipc_ipv6nat }}-${{ inputs.qemu_probe }}
+  group: thyme-${{ inputs.kernel_branch }}-${{ inputs.defconfig }}-${{ inputs.camera_ref }}-${{ inputs.camera_variant }}-${{ inputs.swap_camera }}-${{ inputs.droidspaces_layer }}-${{ inputs.allow_crc_mismatch }}-${{ inputs.disable_relr }}-${{ inputs.disable_kaslr }}-${{ inputs.allow_config_drift }}-${{ inputs.disable_arm64_hardening }}-${{ inputs.enable_sysvipc_ipv6nat }}-${{ inputs.qemu_probe }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: thyme / ${{ inputs.kernel_branch }} / layer=${{ inputs.droidspaces_layer }} crc=${{ inputs.allow_crc_mismatch }} relr_off=${{ inputs.disable_relr }} kaslr_off=${{ inputs.disable_kaslr }} sysv6=${{ inputs.enable_sysvipc_ipv6nat }} qemu=${{ inputs.qemu_probe }}
+    name: thyme 4.19.157 / layer=${{ inputs.droidspaces_layer }} camera=${{ inputs.swap_camera }}
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     permissions:
@@ -84,7 +100,9 @@ jobs:
         env:
           KREPO: ${{ inputs.kernel_repo }}
           KREF: ${{ inputs.kernel_branch }}
+          DEFCONFIG: ${{ inputs.defconfig }}
         run: |
+          set -euo pipefail
           git init -q "$GITHUB_WORKSPACE/kernel"
           cd "$GITHUB_WORKSPACE/kernel"
           git remote add origin "$KREPO"
@@ -92,10 +110,42 @@ jobs:
           git checkout -q FETCH_HEAD
           echo "kernel HEAD: $(git rev-parse HEAD)"
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' Makefile
-          echo "--- 基线树里的 thyme 配置（不同树路径不同，仅提示） ---"
-          ls -l arch/arm64/configs/stock/thyme_stock_defconfig 2>/dev/null \
-            || ls -l arch/arm64/configs/thyme_defconfig 2>/dev/null \
-            || ls arch/arm64/configs | head -20
+          sublevel=$(awk '/^SUBLEVEL /{print $3}' Makefile)
+          if [ "$sublevel" != "157" ]; then
+            echo "::error::这棵树是 4.19.${sublevel}，不是 4.19.157。kernel_repo/kernel_branch 请用 README 里的 PixelExperience bc9f46d，不要改成 113 或 moon。"
+            exit 1
+          fi
+          echo "--- thyme defconfig ---"
+          ls -l "arch/arm64/configs/${DEFCONFIG}" \
+            || ls arch/arm64/configs | head -30
+
+      - name: Swap MIUI 12 camera driver
+        if: inputs.swap_camera == '1'
+        env:
+          CAMREPO: ${{ inputs.camera_repo }}
+          CAMREF: ${{ inputs.camera_ref }}
+          CAMVAR: ${{ inputs.camera_variant }}
+        run: |
+          set -euo pipefail
+          # 只取相机目录。113 的 Makefile / SukiSU 不进入 4.19.157 这棵树。
+          git clone --depth 1 --filter=blob:none --sparse -b "$CAMREF" \
+            "$CAMREPO" /tmp/cam113
+          git -C /tmp/cam113 sparse-checkout set "techpack/${CAMVAR}"
+          test -d "/tmp/cam113/techpack/${CAMVAR}/drivers"
+          test -d "/tmp/cam113/techpack/${CAMVAR}/include"
+          rm -rf "$GITHUB_WORKSPACE/kernel/techpack/camera"
+          cp -a "/tmp/cam113/techpack/${CAMVAR}" \
+            "$GITHUB_WORKSPACE/kernel/techpack/camera"
+          # 防止 Kbuild 把旁边的同名变体再编一遍
+          rm -rf "$GITHUB_WORKSPACE/kernel/techpack/camera-dxo" \
+            "$GITHUB_WORKSPACE/kernel/techpack/camera-nonedxo" \
+            "$GITHUB_WORKSPACE/kernel/techpack/camera-cas" \
+            "$GITHUB_WORKSPACE/kernel/techpack/camera-xiaomi" \
+            "$GITHUB_WORKSPACE/kernel/techpack/camera-xiaomi-cas"
+          echo "camera now: techpack/camera <= ${CAMVAR} @ ${CAMREF}"
+          find "$GITHUB_WORKSPACE/kernel/techpack/camera/drivers" -maxdepth 1 -type d | sort
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' \
+            "$GITHUB_WORKSPACE/kernel/Makefile"
 
       - name: Setup AOSP Clang r416183b
         run: |
@@ -122,7 +172,7 @@ jobs:
           DISABLE_ARM64_HARDENING: ${{ inputs.disable_arm64_hardening }}
           ENABLE_SYSVIPC_IPV6NAT: ${{ inputs.enable_sysvipc_ipv6nat }}
           QEMU_PROBE: ${{ inputs.qemu_probe }}
-          # pipa 树（bcggxx）的 5.x 回移补丁必须应用；其它基线树允许跳过不兼容的可选补丁。
+          # moon_sm8250 的回移补丁必须打上。PE bc9f46d 允许跳过对不上的可选补丁。
           PATCH_OPTIONAL: ${{ contains(inputs.kernel_repo, 'moon_sm8250') && '0' || '1' }}
         run: bash scripts/configure.sh
 
@@ -192,39 +242,30 @@ jobs:
           IMG_MD5=$(md5sum Image | cut -d' ' -f1)
           VSTR=$(grep -m1 -aoE 'Linux version [0-9][0-9A-Za-z.+-]*' Image | cut -d' ' -f3)
           cat > /tmp/notes.md <<EOF
-          thyme（小米 10S，SM8250）Droidspaces 内核 —— 无 root 正式版
+          thyme（小米 10S，SM8250）Droidspaces 内核
 
           | 项 | 值 |
           | --- | --- |
-          | 内核版本 | \`$VSTR\`（与原厂 \`uname -r\` 一致） |
-          | 源码 | \`${{ inputs.kernel_repo }}\` @ \`${{ inputs.kernel_branch }}\` |
+          | 内核版本 | \`$VSTR\`（基线锁定 4.19.157，版本串 \`4.19.157-perf-g9d90dd04aa7c\`） |
+          | 内核源码 | \`${{ inputs.kernel_repo }}\` @ \`${{ inputs.kernel_branch }}\` |
+          | 相机驱动 | \`${{ inputs.camera_repo }}\` \`${{ inputs.camera_variant }}\` @ \`${{ inputs.camera_ref }}\`（只替换 techpack/camera） |
           | defconfig | \`${{ inputs.defconfig }}\` |
           | 构建 | run [${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |
 
-          **本 release 不含 root**：\`boot-mi10s-droidspaces.img\` 只替换了 \`boot.img\` 的 kernel 段，
-          ramdisk / vbmeta / cmdline / 分区大小逐字节保持不变（AVB 未重签，需已解锁 bootloader）。
+          **MIUI 12 刷 AnyKernel，不要刷 boot.img。** \`boot-mi10s-droidspaces.img\` 的 ramdisk 来自仓库里的模板，模板不是当前的 MIUI 12 boot。\`AnyKernel3-thyme-droidspaces.zip\` 只替换 kernel，ramdisk 保持手机上的原样。
 
           | 文件 | MD5 |
           | --- | --- |
           | \`boot-mi10s-droidspaces.img\` | \`$BOOT_MD5\` |
           | \`Image\` | \`$IMG_MD5\` |
 
-          刷入（fastboot）：
-
-          \`\`\`
-          fastboot flash boot boot-mi10s-droidspaces.img
-          fastboot reboot
-          \`\`\`
-
-          - 适用固件：MIUI 14（Android 13）；换上别的固件前请用该固件的原厂 boot.img 重新打包。
-          - 配置满足 Android 13 FCM（\`compatibility_matrix.5.xml\`，251 项），开机不弹
-            "There's an internal problem with your device"。
-          - \`SYSVIPC\` 与 IPv6 NAT 保持原厂的 \`n\`；容器 IPv4 NAT 正常。
-          - 需要 root 时用管理器自带的 \`kptools\` + \`kpimg\` 对 \`Image\` 重新打补丁后重打包。
-          - 刷坏回退：音量减 + 电源约 15 秒进 fastboot，刷回原厂 boot.img 或上一个 release。
-          - 本文件由 CI 构建（未在真机刷入验证）；每个附件的 SHA256 见 \`SHA256SUMS\`。
+          - 刷之前备份当前槽位的 boot。
+          - \`camera.qcom.so\` 和 \`CAMERA_ICP.elf\` 保持系统自带，不要换成别的版本。
+          - 起来后 \`uname -r\` 应为 \`4.19.157-perf-g9d90dd04aa7c\`。dmesg 里不应再有 \`Invalid mode\` 和 \`OIS FW download failed\`。
+          - \`SYSVIPC\` 与 IPv6 NAT 默认关闭。若 \`enable_sysvipc_ipv6nat=1\`，必须装配套 Zygisk 模块，否则 Android 13 会报内部问题；MIUI 12 一般不卡。
+          - 本文件由 CI 构建。每个附件的 SHA256 见 \`SHA256SUMS\`。
           EOF
           gh release create "$TAG" \
-            --title "thyme 内核 $VSTR 正式版（无 root）· $TAG" \
+            --title "thyme 内核 $VSTR · $TAG" \
             --notes-file /tmp/notes.md \
             boot-mi10s-droidspaces.img Image AnyKernel3-thyme-droidspaces.zip System.map config-final.txt SHA256SUMS
