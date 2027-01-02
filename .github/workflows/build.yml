@@ -347,7 +347,7 @@ jobs:
           PY
           grep -n -C 4 "__twt_cred_pad" "$SCHED"
 
-      - name: Build kernel Image
+            - name: Build kernel Image
         env:
           KERNEL_DIR: ${{ github.workspace }}/kernel
           OUT: ${{ github.workspace }}/out
@@ -361,6 +361,15 @@ jobs:
           printf '#!/usr/bin/env bash\nexec ccache "%s/aosp-clang/bin/clang" "$@"\n' "$HOME" > "$HOME/ccache-bin/clang"
           chmod +x "$HOME/ccache-bin/clang"
           export PATH="$HOME/ccache-bin:$PATH"
+
+          # 4.19 需先手动安装目标 UAPI 头文件到 out/usr/include，供 FinaSU preinit runner 使用
+          make -C "$KERNEL_DIR" O="$OUT" ARCH=arm64 INSTALL_HDR_PATH="$OUT/usr" headers_install
+          test -d "$OUT/usr/include"
+          ls "$OUT/usr/include" | head -n 10
+
+          bash scripts/build.sh
+          echo "--- ccache stats ---"
+          ccache -s
           bash scripts/build.sh
           echo "--- ccache stats ---"
           ccache -s
