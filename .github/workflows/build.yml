@@ -262,13 +262,45 @@ jobs:
             -e EXFAT_FS \
             -e NLS_UTF8 \
             -e NTFS_FS \
-            -e NTFS_RW
+            -e NTFS_RW \
+            -e TCP_CONG_ADVANCED \
+            -e TCP_CONG_BIC \
+            -e TCP_CONG_CUBIC \
+            -e TCP_CONG_WESTWOOD \
+            -e TCP_CONG_HTCP \
+            -e TCP_CONG_HSTCP \
+            -e TCP_CONG_HYBLA \
+            -e TCP_CONG_VEGAS \
+            -e TCP_CONG_NV \
+            -e TCP_CONG_SCALABLE \
+            -e TCP_CONG_LP \
+            -e TCP_CONG_VENO \
+            -e TCP_CONG_YEAH \
+            -e TCP_CONG_ILLINOIS \
+            -e TCP_CONG_DCTCP \
+            -e TCP_CONG_CDG \
+            -e TCP_CONG_BBR \
+            -d DEFAULT_BIC \
+            -d DEFAULT_CUBIC \
+            -d DEFAULT_HTCP \
+            -d DEFAULT_HYBLA \
+            -d DEFAULT_VEGAS \
+            -d DEFAULT_VENO \
+            -d DEFAULT_WESTWOOD \
+            -d DEFAULT_DCTCP \
+            -d DEFAULT_CDG \
+            -d DEFAULT_RENO \
+            -e DEFAULT_BBR \
+            --set-str DEFAULT_TCP_CONG "bbr" \
+            -e NET_SCHED \
+            -e NET_SCH_FQ \
+            -e NET_SCH_FQ_CODEL
 
           make -C "${GITHUB_WORKSPACE}/kernel" O="$OUT" \
             ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
           echo "--- aligned config check ---"
-          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW)=' "$CFG" || true
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL)=' "$CFG" || true
           cp "$CFG" "${DIST}/config-final.txt"
 
       - name: Pad task_struct for TwT cred offset (experimental)
