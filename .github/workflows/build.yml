@@ -188,6 +188,40 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/FinaSU
           git clone --depth 1 -b master https://github.com/LyraVoid/FinaSU.git /tmp/FinaSU
+
+          # Linux 4.19 没有 strscpy_pad()（5.2 引入），给调用它的内核源文件补兼容实现
+          python3 - "/tmp/FinaSU/kernel" <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          helper = (
+              "\n#include <linux/version.h>\n"
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)\n"
+              "#include <linux/string.h>\n"
+              "static inline ssize_t ksu_strscpy_pad(char *dest, const char *src, size_t count)\n"
+              "{\n"
+              "\tssize_t written = strscpy(dest, src, count);\n"
+              "\tif (written < 0)\n"
+              "\t\treturn written;\n"
+              "\tif (count > (size_t)written + 1)\n"
+              "\t\tmemset(dest + written + 1, 0, count - (size_t)written - 1);\n"
+              "\treturn written;\n"
+              "}\n"
+              "#define strscpy_pad ksu_strscpy_pad\n"
+              "#endif\n"
+          )
+          for p in sorted(root.rglob("*.c")):
+              s = p.read_text(encoding="utf-8")
+              if "strscpy_pad(" in s and "ksu_strscpy_pad" not in s:
+                  lines = s.splitlines(True)
+                  idx = 0
+                  for i, line in enumerate(lines):
+                      if line.startswith("#include "):
+                          idx = i + 1
+                  lines.insert(idx, helper)
+                  p.write_text("".join(lines), encoding="utf-8")
+                  print(f"Patched strscpy_pad compat in: {p}")
+          PY
+
           cd "$GITHUB_WORKSPACE/kernel"
           bash /tmp/FinaSU/kernel/setup.sh --dir /tmp/FinaSU
           ls -la "$GITHUB_WORKSPACE/kernel/drivers/kernelsu"
@@ -213,8 +247,8 @@ jobs:
         run: |
           "$HOME/aosp-clang/bin/clang" --version
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
           key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}
@@ -268,6 +302,8 @@ jobs:
             -e UNMAP_KERNEL_AT_EL0 \
             -e HARDEN_BRANCH_PREDICTOR \
             -e FORTIFY_SOURCE \
+            -e DEBUG_FS \
+            -e DEBUG_FS_ALLOW_ALL \
             -e EXFAT_FS \
             -e NLS_UTF8 \
             -e NTFS_FS \
@@ -304,8 +340,6 @@ jobs:
             -e NET_SCHED \
             -e NET_SCH_FQ \
             -e NET_SCH_FQ_CODEL \
-            -e DEBUG_FS \
-            -e DEBUG_FS_ALLOW_ALL \
             -e KSU \
             -e KPROBES \
             -e EXT4_FS \
@@ -316,7 +350,7 @@ jobs:
             ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
           echo "--- aligned config check ---"
-          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL|CONFIG_KSU|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_HEADERS_INSTALL|CONFIG_KSU_SUSFS)=' "$CFG" || true
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_DEBUG_FS|CONFIG_DEBUG_FS_ALLOW_ALL|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL|CONFIG_KSU|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_HEADERS_INSTALL|CONFIG_KSU_SUSFS)=' "$CFG" || true
           cp "$CFG" "${DIST}/config-final.txt"
 
       - name: Pad task_struct for TwT cred offset (experimental)
@@ -368,11 +402,17 @@ jobs:
           ls "$OUT/usr/include" | head -n 10
 
           bash scripts/build.sh
-          echo "--- ccache stats ---"
-          ccache -s
-          bash scripts/build.sh
-          echo "--- ccache stats ---"
-          ccache -s
+
+      - name: Show ccache stats
+        if: always()
+        run: ccache -s
+
+      - name: Save ccache (even on failure)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}
 
       - name: Repack boot.img (no root)
         if: inputs.publish_release == '1'
