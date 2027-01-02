@@ -147,6 +147,42 @@ jobs:
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' \
             "$GITHUB_WORKSPACE/kernel/Makefile"
 
+      - name: Add exFAT driver and USB 2.0 max_sectors patch
+        run: |
+          set -euo pipefail
+          KDIR="$GITHUB_WORKSPACE/kernel"
+
+          # 1) 引入 fs/exfat（如果源码树里还没有）
+          if [ ! -d "$KDIR/fs/exfat" ]; then
+            rm -rf /tmp/exfat-src
+            git init -q /tmp/exfat-src
+            cd /tmp/exfat-src
+            git remote add origin https://github.com/Official-Ayrton990/android_kernel_xiaomi_sm8250.git
+            git fetch -q --depth 1 --filter=blob:none origin 16a62039c3130510e130386add450e5ade5ae125
+            git checkout -q FETCH_HEAD -- fs/exfat
+            cp -a fs/exfat "$KDIR/fs/exfat"
+          fi
+          grep -q 'fs/exfat/Kconfig' "$KDIR/fs/Kconfig" || printf '\nsource "fs/exfat/Kconfig"\n' >> "$KDIR/fs/Kconfig"
+          grep -q 'CONFIG_EXFAT_FS' "$KDIR/fs/Makefile" || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> "$KDIR/fs/Makefile"
+          ls "$KDIR/fs/exfat" | head -n 5
+
+          # 2) USB 2.0 大容量存储默认 max_sectors = 2048 (1024 KB)
+          python3 - "$KDIR/drivers/usb/storage/scsiglue.c" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          old = "} else if (us->pusb_dev->speed >= USB_SPEED_SUPER) {"
+          new = "} else if (us->pusb_dev->speed >= USB_SPEED_HIGH) {"
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s, encoding="utf-8")
+              print("scsiglue patch applied")
+          elif new in s:
+              print("scsiglue patch already present")
+          else:
+              sys.exit("ERROR: expected USB_SPEED_SUPER line not found in scsiglue.c")
+          PY
+
       - name: Cache AOSP Clang r416183b
         id: cache-clang
         uses: actions/cache@v4
@@ -222,13 +258,17 @@ jobs:
             -e RANDOMIZE_MODULE_REGION_FULL \
             -e UNMAP_KERNEL_AT_EL0 \
             -e HARDEN_BRANCH_PREDICTOR \
-            -e FORTIFY_SOURCE
+            -e FORTIFY_SOURCE \
+            -e EXFAT_FS \
+            -e NLS_UTF8 \
+            -e NTFS_FS \
+            -e NTFS_RW
 
           make -C "${GITHUB_WORKSPACE}/kernel" O="$OUT" \
             ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
           echo "--- aligned config check ---"
-          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE)=' "$CFG" || true
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW)=' "$CFG" || true
           cp "$CFG" "${DIST}/config-final.txt"
 
       - name: Pad task_struct for TwT cred offset (experimental)
