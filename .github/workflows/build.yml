@@ -347,7 +347,7 @@ jobs:
           PY
           grep -n -C 4 "__twt_cred_pad" "$SCHED"
 
-            - name: Build kernel Image
+      - name: Build kernel Image
         env:
           KERNEL_DIR: ${{ github.workspace }}/kernel
           OUT: ${{ github.workspace }}/out
