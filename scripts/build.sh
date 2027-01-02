@@ -121,7 +121,7 @@ esac
 # 已主动集成 FinaSU (Built-In)，此处仅记录检测到的字样，不再中断构建。
 if strings -a "$IMG" | grep -qiE 'KernelPatch|KernelSU|kpatch'; then
     echo "  INFO: Image 中检测到 KernelSU/FinaSU 相关字样（预期行为，继续打包）："
-    strings -a "$IMG" | grep -iE 'KernelPatch|KernelSU|kpatch' | head -10
+    strings -a "$IMG" | grep -m 10 -iE 'KernelPatch|KernelSU|kpatch' || true
 fi
 
 # 端到端复核：直接反汇编真正参与链接的 vmlinux，确认 start_kernel 不再从
