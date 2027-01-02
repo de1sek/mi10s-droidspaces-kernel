@@ -251,7 +251,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}
+          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-
             ccache-thyme-4.19.157-
@@ -412,7 +412,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.ccache
-          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}
+          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Repack boot.img (no root)
         if: inputs.publish_release == '1'
