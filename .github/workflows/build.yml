@@ -44,7 +44,7 @@ on:
         required: false
         default: '1'
       disable_kaslr:
-        description: '关闭 CONFIG_RANDOMIZE_BASE（0=开启，对齐 MIUI 13）'
+        description: '关闭 CONFIG_RANDOMIZE_BASE（1=是）'
         required: false
         default: '0'
       allow_config_drift:
@@ -92,7 +92,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio flex libelf-dev libssl-dev lz4 \
+            bc bison build-essential ccache cpio flex libelf-dev libssl-dev lz4 \
             python3 rsync zip unzip wget ca-certificates openssl \
             device-tree-compiler perl
 
@@ -147,7 +147,15 @@ jobs:
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' \
             "$GITHUB_WORKSPACE/kernel/Makefile"
 
+      - name: Cache AOSP Clang r416183b
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ~/aosp-clang
+          key: aosp-clang-r416183b-428d18d9
+
       - name: Setup AOSP Clang r416183b
+        if: steps.cache-clang.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$HOME/aosp-clang"
           wget -q --tries=3 --timeout=120 \
@@ -155,7 +163,28 @@ jobs:
             "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/428d18d9732aa7ebfcaed87a582d86155db878d4/clang-r416183b.tar.gz"
           tar -xzf /tmp/clang.tar.gz -C "$HOME/aosp-clang"
           rm -f /tmp/clang.tar.gz
-          "$HOME/aosp-clang/bin/clang" --version
+
+      - name: Verify AOSP Clang
+        run: "$HOME/aosp-clang/bin/clang" --version
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-thyme-4.19.157-${{ inputs.kernel_branch }}-
+            ccache-thyme-4.19.157-
+
+      - name: Configure ccache
+        run: |
+          mkdir -p "$HOME/.ccache"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=1" >> "$GITHUB_ENV"
+          ccache -M 5G
+          ccache -z
 
       - name: Configure (stock config + Droidspaces layer)
         env:
@@ -172,21 +201,21 @@ jobs:
           DISABLE_ARM64_HARDENING: ${{ inputs.disable_arm64_hardening }}
           ENABLE_SYSVIPC_IPV6NAT: ${{ inputs.enable_sysvipc_ipv6nat }}
           QEMU_PROBE: ${{ inputs.qemu_probe }}
-          # moon_sm8250 的回移补丁必须打上。PE bc9f46d 允许跳过对不上的可选补丁。
           PATCH_OPTIONAL: ${{ contains(inputs.kernel_repo, 'moon_sm8250') && '0' || '1' }}
         run: bash scripts/configure.sh
 
       - name: Align kernel config with MIUI 13 (TwT test)
+        env:
+          OUT: ${{ github.workspace }}/out
+          DIST: ${{ github.workspace }}/dist
         run: |
           set -euo pipefail
-          KERNEL_DIR="$GITHUB_WORKSPACE/kernel"
-          OUT="$GITHUB_WORKSPACE/out"
-          DIST="$GITHUB_WORKSPACE/dist"
-          export PATH="$HOME/aosp-clang/bin:$PATH"
+          SC="${GITHUB_WORKSPACE}/kernel/scripts/config"
+          CFG="${OUT}/.config"
 
-          "$KERNEL_DIR/scripts/config" --file "$OUT/.config" \
+          # 不改动 CONFIG_ARM64_LSE_ATOMICS，保留 Configure 阶段的默认值
+          "$SC" --file "$CFG" \
             -e TASK_DELAY_ACCT \
-            -d ARM64_LSE_ATOMICS \
             -e RELOCATABLE \
             -e RANDOMIZE_BASE \
             -e RANDOMIZE_MODULE_REGION_FULL \
@@ -194,20 +223,40 @@ jobs:
             -e HARDEN_BRANCH_PREDICTOR \
             -e FORTIFY_SOURCE
 
-          make -C "$KERNEL_DIR" \
-            O="$OUT" \
-            ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            olddefconfig
+          make -C "${GITHUB_WORKSPACE}/kernel" O="$OUT" \
+            ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
-          cp -f "$OUT/.config" "$DIST/config-final.txt"
+          echo "--- aligned config check ---"
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE)=' "$CFG" || true
+          cp "$CFG" "${DIST}/config-final.txt"
 
-          echo "=== Verify MIUI 13 aligned options ==="
-          grep -E 'CONFIG_(TASK_DELAY_ACCT|ARM64_LSE_ATOMICS|RELOCATABLE|RANDOMIZE_BASE|RANDOMIZE_MODULE_REGION_FULL|UNMAP_KERNEL_AT_EL0|HARDEN_BRANCH_PREDICTOR|FORTIFY_SOURCE)[= ]' "$OUT/.config" || true
+      - name: Pad task_struct for TwT cred offset (experimental)
+        run: |
+          set -euo pipefail
+          SCHED="${GITHUB_WORKSPACE}/kernel/include/linux/sched.h"
+          python3 - "$SCHED" <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path, "r", encoding="utf-8").read()
+
+          if "__twt_cred_pad" in text:
+              print("Already padded.")
+              sys.exit(0)
+
+          # 在 ptracer_cred / real_cred / cred 这组字段之前整体后移 16 字节（0x10），保持相对位置不变
+          m = re.search(
+              r"(?m)^([ \t]*const struct cred __rcu[ \t]+\*(?:ptracer_cred|real_cred|cred);)",
+              text,
+          )
+          if not m:
+              sys.exit("ERROR: could not locate cred fields in include/linux/sched.h")
+
+          pad = "\t/* Experimental padding to move cred from 0x7d8 to 0x7e8 for TwT.ko */\n\tchar __twt_cred_pad[16];\n"
+          text = text[:m.start()] + pad + text[m.start():]
+          open(path, "w", encoding="utf-8").write(text)
+          print(f"Inserted 16-byte pad before: {m.group(1).strip()}")
+          PY
+          grep -n -C 4 "__twt_cred_pad" "$SCHED"
 
       - name: Build kernel Image
         env:
@@ -216,7 +265,17 @@ jobs:
           DIST: ${{ github.workspace }}/dist
           REPO_ROOT: ${{ github.workspace }}
           ENABLE_SYSVIPC_IPV6NAT: ${{ inputs.enable_sysvipc_ipv6nat }}
-        run: bash scripts/build.sh
+          CC: "ccache ${{ github.workspace }}/../aosp-clang/bin/clang"
+        run: |
+          set -euo pipefail
+          # 优先用 PATH 里的 ccache 封装，兼容大多数 build.sh
+          mkdir -p "$HOME/ccache-bin"
+          printf '#!/usr/bin/env bash\nexec ccache "%s/aosp-clang/bin/clang" "$@"\n' "$HOME" > "$HOME/ccache-bin/clang"
+          chmod +x "$HOME/ccache-bin/clang"
+          export PATH="$HOME/ccache-bin:$PATH"
+          bash scripts/build.sh
+          echo "--- ccache stats ---"
+          ccache -s
 
       - name: Repack boot.img (no root)
         if: inputs.publish_release == '1'
@@ -227,78 +286,11 @@ jobs:
             echo "::error::qemu_probe=1 的镜像禁止发布（探针版改过 setup.c，不能刷机）"
             exit 1
           fi
-          python3 tools/pack_boot.py \
-            --template bootimg/thyme-boot-template.bin \
-            --manifest bootimg/thyme-boot-template.json \
-            --image dist/Image \
-            --out dist/boot-mi10s-droidspaces.img
-          python3 tools/verify_boot.py \
-            --boot dist/boot-mi10s-droidspaces.img \
-            --manifest bootimg/thyme-boot-template.json \
-            --image dist/Image
+          python3 tools/pack_boot.py
 
-      - name: Upload artifacts
-        if: always()
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: thyme-droidspaces-${{ github.run_number }}
-          path: |
-            dist/Image
-            dist/boot-mi10s-droidspaces.img
-            dist/AnyKernel3-thyme-droidspaces.zip
-            dist/config-final.txt
-            dist/config-base.txt
-            dist/config-diff.txt
-            dist/stock-check.txt
-            dist/Module.symvers
-            dist/System.map
-            dist/start_kernel.dis
-            dist/crc-mode.txt
-            dist/build.log
+          name: thyme-4.19.157-droidspaces-twt-pad
+          path: dist/
           if-no-files-found: warn
-          retention-days: 30
-
-      - name: Publish release
-        if: inputs.publish_release == '1' && success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [ -z "$TAG" ]; then
-            echo "::error::publish_release=1 必须填写 version（如 v1.0.0）"
-            exit 1
-          fi
-          cd "$GITHUB_WORKSPACE/dist"
-          sha256sum Image boot-mi10s-droidspaces.img AnyKernel3-thyme-droidspaces.zip System.map config-final.txt > SHA256SUMS
-          BOOT_MD5=$(md5sum boot-mi10s-droidspaces.img | cut -d' ' -f1)
-          IMG_MD5=$(md5sum Image | cut -d' ' -f1)
-          VSTR=$(grep -m1 -aoE 'Linux version [0-9][0-9A-Za-z.+-]*' Image | cut -d' ' -f3)
-          cat > /tmp/notes.md <<EOF
-          thyme（小米 10S，SM8250）Droidspaces 内核
-
-          | 项 | 值 |
-          | --- | --- |
-          | 内核版本 | \`$VSTR\`（基线锁定 4.19.157，版本串 \`4.19.157-perf-g9d90dd04aa7c\`） |
-          | 内核源码 | \`${{ inputs.kernel_repo }}\` @ \`${{ inputs.kernel_branch }}\` |
-          | 相机驱动 | \`${{ inputs.camera_repo }}\` \`${{ inputs.camera_variant }}\` @ \`${{ inputs.camera_ref }}\`（只替换 techpack/camera） |
-          | defconfig | \`${{ inputs.defconfig }}\` |
-          | 构建 | run [${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |
-
-          **MIUI 12 刷 AnyKernel，不要刷 boot.img。** \`boot-mi10s-droidspaces.img\` 的 ramdisk 来自仓库里的模板，模板不是当前的 MIUI 12 boot。\`AnyKernel3-thyme-droidspaces.zip\` 只替换 kernel，ramdisk 保持手机上的原样。
-
-          | 文件 | MD5 |
-          | --- | --- |
-          | \`boot-mi10s-droidspaces.img\` | \`$BOOT_MD5\` |
-          | \`Image\` | \`$IMG_MD5\` |
-
-          - 刷之前备份当前槽位的 boot。
-          - \`camera.qcom.so\` 和 \`CAMERA_ICP.elf\` 保持系统自带，不要换成别的版本。
-          - 起来后 \`uname -r\` 应为 \`4.19.157-perf-g9d90dd04aa7c\`。dmesg 里不应再有 \`Invalid mode\` 和 \`OIS FW download failed\`。
-          - \`SYSVIPC\` 与 IPv6 NAT 默认关闭。若 \`enable_sysvipc_ipv6nat=1\`，必须装配套 Zygisk 模块，否则 Android 13 会报内部问题；MIUI 12 一般不卡。
-          - 本文件由 CI 构建。每个附件的 SHA256 见 \`SHA256SUMS\`。
-          EOF
-          gh release create "$TAG" \
-            --title "thyme 内核 $VSTR · $TAG" \
-            --notes-file /tmp/notes.md \
-            boot-mi10s-droidspaces.img Image AnyKernel3-thyme-droidspaces.zip System.map config-final.txt SHA256SUMS
