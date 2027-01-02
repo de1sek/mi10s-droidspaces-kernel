@@ -226,146 +226,19 @@ jobs:
           bash /tmp/FinaSU/kernel/setup.sh --dir /tmp/FinaSU
           ls -la "$GITHUB_WORKSPACE/kernel/drivers/kernelsu"
 
-      - name: Apply SUSFS 4.19 patch (with 4.19.157 reject fixes)
+      - name: Inspect SUSFS 2.4 diff (read-only)
         run: |
           set -euo pipefail
-          KDIR="$GITHUB_WORKSPACE/kernel"
-          rm -rf /tmp/susfs4ksu
-          git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu
-          echo "susfs4ksu HEAD: $(git -C /tmp/susfs4ksu rev-parse HEAD)"
-
-          cp -a /tmp/susfs4ksu/kernel_patches/fs/* "$KDIR/fs/"
-          cp -a /tmp/susfs4ksu/kernel_patches/include/linux/* "$KDIR/include/linux/"
-
-          cd "$KDIR"
-          patch -p1 --no-backup-if-mismatch < /tmp/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch > /tmp/susfs-apply.log 2>&1 || true
-          cat /tmp/susfs-apply.log
-
-          # 精准修复 PE 4.19.157 的 4 处 .rej 冲突
-          python3 - "$KDIR" <<'PY'
-          import pathlib, sys
-          kdir = pathlib.Path(sys.argv[1])
-
-          # 1) fs/notify/fdinfo.c (适配 4.19.157 的 mark->mask & IN_ALL_EVENTS / mark->ignored_mask)
-          p = kdir / "fs/notify/fdinfo.c"
-          s = p.read_text(encoding="utf-8")
-          old = (
-              "\tinode = igrab(fsnotify_conn_inode(mark->connector));\n"
-              "\tif (inode) {\n"
-          )
-          new = (
-              "\tinode = igrab(fsnotify_conn_inode(mark->connector));\n"
-              "\tif (inode) {\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
-              "\t\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&\n"
-              "\t\t\t\tunlikely(inode->i_state & INODE_STATE_SUS_KSTAT)) {\n"
-              "\t\t\tstruct path path;\n"
-              "\t\t\tchar *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);\n"
-              "\t\t\tchar *dpath;\n"
-              "\t\t\tif (!pathname) {\n"
-              "\t\t\t\tgoto out_seq_printf;\n"
-              "\t\t\t}\n"
-              "\t\t\tdpath = d_path(&file->f_path, pathname, PAGE_SIZE);\n"
-              "\t\t\tif (!dpath) {\n"
-              "\t\t\t\tgoto out_free_pathname;\n"
-              "\t\t\t}\n"
-              "\t\t\tif (kern_path(dpath, 0, &path)) {\n"
-              "\t\t\t\tgoto out_free_pathname;\n"
-              "\t\t\t}\n"
-              "\t\t\tseq_printf(m, \"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:%x \",\n"
-              "\t\t\t   inode_mark->wd, path.dentry->d_inode->i_ino, path.dentry->d_inode->i_sb->s_dev,\n"
-              "\t\t\t   (mark->mask & IN_ALL_EVENTS), mark->ignored_mask);\n"
-              "\t\t\tshow_mark_fhandle(m, path.dentry->d_inode);\n"
-              "\t\t\tseq_putc(m, '\\n');\n"
-              "\t\t\tiput(inode);\n"
-              "\t\t\tpath_put(&path);\n"
-              "\t\t\tkfree(pathname);\n"
-              "\t\t\treturn;\n"
-              "out_free_pathname:\n"
-              "\t\t\tkfree(pathname);\n"
-              "\t\t}\n"
-              "out_seq_printf:\n"
-              "\t\t;\n"
-              "#endif\n"
-
-          )
-          if "out_seq_printf:" not in s:
-              if old not in s:
-                  sys.exit("ERROR: anchor not found in fs/notify/fdinfo.c")
-              p.write_text(s.replace(old, new, 1), encoding="utf-8")
-              print("Fixed fs/notify/fdinfo.c")
-
-          # 2) fs/proc/task_mmu.c (补充 susfs_def.h)
-          p = kdir / "fs/proc/task_mmu.c"
-          s = p.read_text(encoding="utf-8")
-          old = "#include <linux/mm_inline.h>\n"
-          new = (
-              "#include <linux/mm_inline.h>\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
-              "#include <linux/susfs_def.h>\n"
-              "#endif\n"
-          )
-          if "susfs_def.h" not in s:
-              if old not in s:
-                  sys.exit("ERROR: anchor not found in fs/proc/task_mmu.c")
-              p.write_text(s.replace(old, new, 1), encoding="utf-8")
-              print("Fixed fs/proc/task_mmu.c")
-
-          # 3) fs/readdir.c (compat_fillonedir)
-          p = kdir / "fs/readdir.c"
-          s = p.read_text(encoding="utf-8")
-          marker = "static int compat_fillonedir("
-          idx = s.find(marker)
-          if idx == -1:
-              sys.exit("ERROR: compat_fillonedir not found in fs/readdir.c")
-          old = "\tif (buf->result)\n\t\treturn -EINVAL;\n"
-          new = (
-              "\tif (buf->result)\n"
-              "\t\treturn -EINVAL;\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n"
-              "\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) && susfs_sus_ino_for_filldir64(ino)) {\n"
-              "\t\treturn 0;\n"
-              "\t}\n"
-              "#endif\n"
-          )
-          pos = s.find(old, idx)
-          if pos == -1:
-              sys.exit("ERROR: anchor not found inside compat_fillonedir in fs/readdir.c")
-          if "susfs_sus_ino_for_filldir64(ino)" not in s[idx:pos + 300]:
-              s = s[:pos] + new + s[pos + len(old):]
-              p.write_text(s, encoding="utf-8")
-              print("Fixed fs/readdir.c (compat_fillonedir)")
-
-          # 4) include/linux/sched.h (加在 randomized_struct_fields_end 之前，不影响 cred 偏移)
-          p = kdir / "include/linux/sched.h"
-          s = p.read_text(encoding="utf-8")
-          old = "\trandomized_struct_fields_end\n"
-          new = (
-              "#ifdef CONFIG_KSU_SUSFS\n"
-              "\tu64 susfs_task_state;\n"
-              "\tu64 susfs_last_fake_mnt_id;\n"
-              "#endif\n"
-              "\trandomized_struct_fields_end\n"
-          )
-          if "susfs_task_state" not in s:
-              if old not in s:
-                  sys.exit("ERROR: randomized_struct_fields_end not found in include/linux/sched.h")
-              p.write_text(s.replace(old, new, 1), encoding="utf-8")
-              print("Fixed include/linux/sched.h")
-          PY
-
-          # 清理已手动修复的 4 个 .rej，并确认没有其他未处理的 .rej
-          rm -f "$KDIR/fs/notify/fdinfo.c.rej" \
-                "$KDIR/fs/proc/task_mmu.c.rej" \
-                "$KDIR/fs/readdir.c.rej" \
-                "$KDIR/include/linux/sched.h.rej"
-          REMAIN=$(find "$KDIR" -name '*.rej')
-          if [ -n "$REMAIN" ]; then
-            echo "::error::仍有未处理的 SUSFS .rej 文件:"
-            echo "$REMAIN"
-            exit 1
-          fi
-          echo "SUSFS 4.19 patch applied cleanly (0 remaining .rej)"
+          wget -q -O /tmp/susfs.diff "https://aka.doubaocdn.com/s/JCsFpATFhS"
+          ls -lh /tmp/susfs.diff
+          sha256sum /tmp/susfs.diff
+          echo "=== files touched ==="
+          grep -E '^(diff --git|\+\+\+ b/|new file mode)' /tmp/susfs.diff | head -n 80
+          echo "=== no_su symbols in diff ==="
+          grep -n 'susfs_.*no_su' /tmp/susfs.diff | head -n 20 || true
+          echo "=== dry-run on 4.19.157 ==="
+          cd "$GITHUB_WORKSPACE/kernel"
+          patch -p1 --dry-run < /tmp/susfs.diff || true
 
       - name: Cache AOSP Clang r416183b
         id: cache-clang
@@ -485,30 +358,13 @@ jobs:
             -e KPROBES \
             -e EXT4_FS \
             -e HEADERS_INSTALL \
-            -e THREAD_INFO_IN_TASK \
-            -e KSU_SUSFS \
-            -e KSU_SUSFS_HAS_MAGIC_MOUNT \
-            -e KSU_SUSFS_SUS_PATH \
-            -e KSU_SUSFS_SUS_MOUNT \
-            -e KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
-            -e KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
-            -e KSU_SUSFS_SUS_KSTAT \
-            -e KSU_SUSFS_SUS_OVERLAYFS \
-            -e KSU_SUSFS_TRY_UMOUNT \
-            -e KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
-            -e KSU_SUSFS_SPOOF_UNAME \
-            -e KSU_SUSFS_ENABLE_LOG \
-            -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-            -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            -e KSU_SUSFS_OPEN_REDIRECT \
-            -d KSU_SUSFS_SUS_SU \
-            -d KSU_HOOK_SUSFS_INLINE
+            -d KSU_SUSFS
 
           make -C "${GITHUB_WORKSPACE}/kernel" O="$OUT" \
             ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
           echo "--- aligned config check ---"
-          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_DEBUG_FS|CONFIG_DEBUG_FS_ALLOW_ALL|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL|CONFIG_KSU|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_HEADERS_INSTALL|CONFIG_KSU_SUSFS.*|CONFIG_KSU_HOOK_SUSFS_INLINE)=' "$CFG" || true
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_DEBUG_FS|CONFIG_DEBUG_FS_ALLOW_ALL|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL|CONFIG_KSU|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_HEADERS_INSTALL|CONFIG_KSU_SUSFS)=' "$CFG" || true
           cp "$CFG" "${DIST}/config-final.txt"
 
       - name: Pad task_struct for TwT cred offset (experimental)
