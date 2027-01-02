@@ -285,7 +285,9 @@ jobs:
               "\t\t\tkfree(pathname);\n"
               "\t\t}\n"
               "out_seq_printf:\n"
+              "\t\t;\n"
               "#endif\n"
+
           )
           if "out_seq_printf:" not in s:
               if old not in s:
