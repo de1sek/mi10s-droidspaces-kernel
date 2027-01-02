@@ -183,6 +183,15 @@ jobs:
               sys.exit("ERROR: expected USB_SPEED_SUPER line not found in scsiglue.c")
           PY
 
+      - name: Add FinaSU (Built-In, Tracepoint)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/FinaSU
+          git clone --depth 1 -b master https://github.com/LyraVoid/FinaSU.git /tmp/FinaSU
+          cd "$GITHUB_WORKSPACE/kernel"
+          bash /tmp/FinaSU/kernel/setup.sh --dir /tmp/FinaSU
+          ls -la "$GITHUB_WORKSPACE/kernel/drivers/kernelsu"
+
       - name: Cache AOSP Clang r416183b
         id: cache-clang
         uses: actions/cache@v4
@@ -294,13 +303,20 @@ jobs:
             --set-str DEFAULT_TCP_CONG "bbr" \
             -e NET_SCHED \
             -e NET_SCH_FQ \
-            -e NET_SCH_FQ_CODEL
+            -e NET_SCH_FQ_CODEL \
+            -e DEBUG_FS \
+            -e DEBUG_FS_ALLOW_ALL \
+            -e KSU \
+            -e KPROBES \
+            -e EXT4_FS \
+            -e HEADERS_INSTALL \
+            -d KSU_SUSFS
 
           make -C "${GITHUB_WORKSPACE}/kernel" O="$OUT" \
             ARCH=arm64 CC="$HOME/aosp-clang/bin/clang" olddefconfig
 
           echo "--- aligned config check ---"
-          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL)=' "$CFG" || true
+          grep -E '^(CONFIG_TASK_DELAY_ACCT|CONFIG_ARM64_LSE_ATOMICS|CONFIG_RELOCATABLE|CONFIG_RANDOMIZE_BASE|CONFIG_RANDOMIZE_MODULE_REGION_FULL|CONFIG_UNMAP_KERNEL_AT_EL0|CONFIG_HARDEN_BRANCH_PREDICTOR|CONFIG_FORTIFY_SOURCE|CONFIG_EXFAT_FS|CONFIG_NLS_UTF8|CONFIG_NTFS_FS|CONFIG_NTFS_RW|CONFIG_TCP_CONG_.*|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_NET_SCH_FQ_CODEL|CONFIG_KSU|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_HEADERS_INSTALL|CONFIG_KSU_SUSFS)=' "$CFG" || true
           cp "$CFG" "${DIST}/config-final.txt"
 
       - name: Pad task_struct for TwT cred offset (experimental)
@@ -338,6 +354,7 @@ jobs:
           DIST: ${{ github.workspace }}/dist
           REPO_ROOT: ${{ github.workspace }}
           ENABLE_SYSVIPC_IPV6NAT: ${{ inputs.enable_sysvipc_ipv6nat }}
+          KSU_REQUIRE_PREINIT: '1'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/ccache-bin"
