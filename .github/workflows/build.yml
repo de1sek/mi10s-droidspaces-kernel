@@ -226,6 +226,23 @@ jobs:
           bash /tmp/FinaSU/kernel/setup.sh --dir /tmp/FinaSU
           ls -la "$GITHUB_WORKSPACE/kernel/drivers/kernelsu"
 
+      - name: Check SUSFS 4.19 patch (dry-run)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/susfs4ksu
+          git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu
+          echo "susfs4ksu HEAD: $(git -C /tmp/susfs4ksu rev-parse HEAD)"
+          ls -l /tmp/susfs4ksu/kernel_patches/
+          ls -l /tmp/susfs4ksu/kernel_patches/fs/ /tmp/susfs4ksu/kernel_patches/include/linux/
+
+          PATCH_FILE=$(ls /tmp/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19*.patch | head -n 1)
+          echo "Testing patch: $PATCH_FILE"
+          cd "$GITHUB_WORKSPACE/kernel"
+          patch -p1 --dry-run < "$PATCH_FILE" > /tmp/susfs-dryrun.log 2>&1 || true
+          cat /tmp/susfs-dryrun.log
+          echo "--- SUSFS dry-run FAILED hunks summary ---"
+          grep -nE '^(checking file|Hunk #.*FAILED|.*can'\''t find file)' /tmp/susfs-dryrun.log || true
+
       - name: Cache AOSP Clang r416183b
         id: cache-clang
         uses: actions/cache@v4
