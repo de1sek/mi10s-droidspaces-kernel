@@ -229,19 +229,31 @@ jobs:
       - name: Check SUSFS 4.19 patch (dry-run)
         run: |
           set -euo pipefail
-          rm -rf /tmp/susfs4ksu
+          rm -rf /tmp/susfs4ksu /tmp/susfs-check
           git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu
-          echo "susfs4ksu HEAD: $(git -C /tmp/susfs4ksu rev-parse HEAD)"
-          ls -l /tmp/susfs4ksu/kernel_patches/
-          ls -l /tmp/susfs4ksu/kernel_patches/fs/ /tmp/susfs4ksu/kernel_patches/include/linux/
+          PATCH_FILE=/tmp/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch
 
-          PATCH_FILE=$(ls /tmp/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19*.patch | head -n 1)
-          echo "Testing patch: $PATCH_FILE"
-          cd "$GITHUB_WORKSPACE/kernel"
-          patch -p1 --dry-run < "$PATCH_FILE" > /tmp/susfs-dryrun.log 2>&1 || true
-          cat /tmp/susfs-dryrun.log
-          echo "--- SUSFS dry-run FAILED hunks summary ---"
-          grep -nE '^(checking file|Hunk #.*FAILED|.*can'\''t find file)' /tmp/susfs-dryrun.log || true
+          # 在临时副本上打补丁，不污染当前可编译的内核树
+          cp -a "$GITHUB_WORKSPACE/kernel" /tmp/susfs-check
+          cd /tmp/susfs-check
+          patch -p1 --no-backup-if-mismatch < "$PATCH_FILE" > /tmp/susfs-apply.log 2>&1 || true
+
+          echo "=== REJECT FILES ==="
+          find . -name '*.rej' | sort | while read -r r; do
+            echo "--- $r ---"
+            cat "$r"
+          done
+
+          echo "=== TARGET CONTEXT ==="
+          echo "--- fs/notify/fdinfo.c (80-130) ---"
+          sed -n '80,130p' fs/notify/fdinfo.c
+          echo "--- fs/proc/task_mmu.c (1-40) ---"
+          sed -n '1,40p' fs/proc/task_mmu.c
+          echo "--- fs/readdir.c (385-445) ---"
+          sed -n '385,445p' fs/readdir.c
+          echo "--- include/linux/sched.h (1470-1540) ---"
+          sed -n '1470,1540p' include/linux/sched.h
+          rm -rf /tmp/susfs-check
 
       - name: Cache AOSP Clang r416183b
         id: cache-clang
