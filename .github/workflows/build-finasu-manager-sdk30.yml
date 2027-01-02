@@ -115,6 +115,42 @@ jobs:
           echo "KSU_EXPECTED_HASH=${HASH_HEX}"
           echo "========================================"
 
+          # 按仓库自带的 sign.example.properties 字段名自动生成 manager/keystore.properties
+          python3 - "$GITHUB_WORKSPACE/FinaSU/manager" "$KS" "$STORE_PASS" "$ALIAS" "$ALIAS_PASS" <<'PY'
+          import pathlib, sys
+          mgr = pathlib.Path(sys.argv[1])
+          ks, store_pass, alias, alias_pass = sys.argv[2:6]
+          example = mgr / "sign.example.properties"
+          out = mgr / "keystore.properties"
+          lines = []
+          for raw in example.read_text(encoding="utf-8").splitlines():
+              s = raw.strip()
+              if not s or s.startswith("#") or "=" not in s:
+                  lines.append(raw)
+                  continue
+              k = s.split("=", 1)[0].strip()
+              kl = k.lower()
+              if "alias" in kl:
+                  lines.append(f"{k}={alias}")
+              elif "store" in kl and "pass" in kl:
+                  lines.append(f"{k}={store_pass}")
+              elif "key" in kl and "pass" in kl:
+                  lines.append(f"{k}={alias_pass}")
+              elif "pass" in kl:
+                  lines.append(f"{k}={store_pass}")
+              elif any(x in kl for x in ("path", "file", "keystore")):
+                  lines.append(f"{k}={ks}")
+              else:
+                  lines.append(raw)
+          out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("Generated keystore.properties keys:")
+          for line in lines:
+              st = line.strip()
+              if st and not st.startswith("#") and "=" in st:
+                  k = st.split("=", 1)[0]
+                  print(f"  {k}=<set>")
+          PY
+
           echo "ORG_GRADLE_PROJECT_KEYSTORE_FILE=$KS" >> "$GITHUB_ENV"
           echo "ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
           echo "ORG_GRADLE_PROJECT_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
