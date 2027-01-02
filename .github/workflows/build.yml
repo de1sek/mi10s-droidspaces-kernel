@@ -165,7 +165,8 @@ jobs:
           rm -f /tmp/clang.tar.gz
 
       - name: Verify AOSP Clang
-        run: "$HOME/aosp-clang/bin/clang" --version
+        run: |
+          "$HOME/aosp-clang/bin/clang" --version
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -265,10 +266,8 @@ jobs:
           DIST: ${{ github.workspace }}/dist
           REPO_ROOT: ${{ github.workspace }}
           ENABLE_SYSVIPC_IPV6NAT: ${{ inputs.enable_sysvipc_ipv6nat }}
-          CC: "ccache ${{ github.workspace }}/../aosp-clang/bin/clang"
         run: |
           set -euo pipefail
-          # 优先用 PATH 里的 ccache 封装，兼容大多数 build.sh
           mkdir -p "$HOME/ccache-bin"
           printf '#!/usr/bin/env bash\nexec ccache "%s/aosp-clang/bin/clang" "$@"\n' "$HOME" > "$HOME/ccache-bin/clang"
           chmod +x "$HOME/ccache-bin/clang"
