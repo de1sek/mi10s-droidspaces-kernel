@@ -29,54 +29,117 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Cache Android SDK / NDK
+        id: cache-android-sdk
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-35
+            /usr/local/lib/android/sdk/build-tools/35.0.0
+            /usr/local/lib/android/sdk/ndk/27.2.12479018
+          key: android-sdk-35-ndk-27.2.12479018
+
       - name: Install NDK & build tools
         run: |
           set -euo pipefail
-          SDKMANAGER=$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
-          echo "Using sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          if [ "${{ steps.cache-android-sdk.outputs.cache-hit }}" != "true" ]; then
+            SDKMANAGER=$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+            echo "Using sdkmanager: $SDKMANAGER"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          else
+            echo "Android SDK/NDK cache hit, skipping sdkmanager."
+          fi
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=/usr/local/lib/android/sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
+      - name: Cache cargo-ndk & Cargo/Rust build artifacts
+        id: cache-cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            FinaSU/userspace/ksud/target
+          key: cargo-finasu-${{ inputs.finasu_ref }}-${{ hashFiles('FinaSU/userspace/ksud/Cargo.lock') }}
+          restore-keys: |
+            cargo-finasu-${{ inputs.finasu_ref }}-
+            cargo-finasu-
+
       - name: Install cargo-ndk
         run: |
-          cargo install cargo-ndk --locked
+          if [ -x "$HOME/.cargo/bin/cargo-ndk" ]; then
+            echo "cargo-ndk restored from cache."
+          else
+            cargo install cargo-ndk --locked
+          fi
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-finasu-${{ inputs.finasu_ref }}-${{ hashFiles('FinaSU/manager/**/*.gradle*', 'FinaSU/manager/**/gradle-wrapper.properties', 'FinaSU/gradle/libs.versions.toml') }}
+          restore-keys: |
+            gradle-finasu-${{ inputs.finasu_ref }}-
+            gradle-finasu-
 
       - name: Patch minSdk to 30 (Android 11)
         run: |
           set -euo pipefail
+          echo "--- before patch: all minSdk / 31 matches ---"
+          grep -rnE "minSdk|min[-_]sdk|androidMinSdk" "$GITHUB_WORKSPACE/FinaSU" \
+            --include="*.kts" --include="*.gradle" --include="*.toml" \
+            --include="*.properties" --include="AndroidManifest.xml" || true
+
           python3 - "$GITHUB_WORKSPACE/FinaSU" <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
+          patterns = [
+              # minSdk = 31 / minSdkVersion 31 / androidMinSdkVersion = 31 / minSdk = "31"
+              re.compile(r'((?:android)?[mM]in[-_]?[sS]dk(?:Version)?\s*(?:=\s*|\s+)"?)31("?)'),
+              # extra(31) / extra("31") / by extra(31)
+              re.compile(r'((?:android)?[mM]in[-_]?[sS]dk(?:Version)?\b[^\n]*?\bextra\s*\(\s*"?)31("?\s*\))'),
+              # AndroidManifest.xml: android:minSdkVersion="31"
+              re.compile(r'(android:minSdkVersion\s*=\s*")31(")'),
+          ]
+          exts = {".kts", ".gradle", ".toml", ".properties", ".xml"}
           changed = 0
-          for p in sorted(root.rglob("*.kts")) + sorted(root.rglob("*.gradle")):
-              if "manager" not in p.parts:
+          for p in sorted(root.rglob("*")):
+              if not p.is_file() or p.suffix not in exts:
                   continue
-              s = p.read_text(encoding="utf-8")
-              new = re.sub(r'\b(minSdk(?:Version)?\s*(?:=\s*|\s+))31\b', r'\g<1>30', s)
+              if ".git" in p.parts:
+                  continue
+              try:
+                  s = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              new = s
+              for pat in patterns:
+                  new = pat.sub(r'\g<1>30\g<2>', new)
               if new != s:
                   p.write_text(new, encoding="utf-8")
-                  print(f"Patched minSdk 31 -> 30 in: {p}")
-                  changed += 1
-          # 也检查 gradle/libs.versions.toml 或 build-logic
-          for p in list(root.glob("gradle/**/*.toml")) + list(root.glob("build-logic/**/*.kts")):
-              s = p.read_text(encoding="utf-8")
-              new = re.sub(r'(minSdk\s*=\s*")31(")', r'\g<1>30\g<2>', s)
-              new = re.sub(r'\b(minSdk(?:Version)?\s*=\s*)31\b', r'\g<1>30', new)
-              if new != s:
-                  p.write_text(new, encoding="utf-8")
-                  print(f"Patched minSdk 31 -> 30 in: {p}")
+                  print(f"Patched: {p}")
                   changed += 1
           print(f"Total patched files: {changed}")
+          if changed == 0:
+              sys.exit("ERROR: 没找到任何可替换的 minSdk 31，请看上面 grep 输出！")
           PY
-          grep -rnE "minSdk" "$GITHUB_WORKSPACE/FinaSU/manager" "$GITHUB_WORKSPACE/FinaSU/gradle" 2>/dev/null | head -n 30 || true
+
+          echo "--- after patch ---"
+          grep -rnE "minSdk|min[-_]sdk|androidMinSdk" "$GITHUB_WORKSPACE/FinaSU" \
+            --include="*.kts" --include="*.gradle" --include="*.toml" \
+            --include="*.properties" --include="AndroidManifest.xml" || true
 
       - name: Prepare signing keystore & print KSU_EXPECTED_SIZE/HASH
         env:
@@ -169,6 +232,23 @@ jobs:
             exit 1
           fi
           find "$GITHUB_WORKSPACE/FinaSU" -name "*.apk" -ls
+
+      - name: Verify APK minSdk == 30
+        run: |
+          set -euo pipefail
+          AAPT2="/usr/local/lib/android/sdk/build-tools/35.0.0/aapt2"
+          found=0
+          while IFS= read -r apk; do
+            found=1
+            echo "=== $apk ==="
+            info=$("$AAPT2" dump badging "$apk" | grep -E "package:|sdkVersion:|targetSdkVersion:")
+            echo "$info"
+            echo "$info" | grep -q "sdkVersion:'30'" || {
+              echo "::error::$apk 的 minSdk 不是 30！"
+              exit 1
+            }
+          done < <(find "$GITHUB_WORKSPACE/FinaSU/manager" -name "*.apk")
+          [ "$found" -eq 1 ] || { echo "::error::未找到 APK"; exit 1; }
 
       - name: Collect artifacts
         run: |
