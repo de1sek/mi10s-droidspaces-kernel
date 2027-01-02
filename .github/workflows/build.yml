@@ -44,9 +44,9 @@ on:
         required: false
         default: '1'
       disable_kaslr:
-        description: '关闭 CONFIG_RANDOMIZE_BASE（1=是）'
+        description: '关闭 CONFIG_RANDOMIZE_BASE（0=开启，对齐 MIUI 13）'
         required: false
-        default: '1'
+        default: '0'
       allow_config_drift:
         description: '跳过与 stock-4.19.157-thyme.config 的一致性门禁。PE 基线必须为 1，否则 configure 失败'
         required: false
@@ -175,6 +175,39 @@ jobs:
           # moon_sm8250 的回移补丁必须打上。PE bc9f46d 允许跳过对不上的可选补丁。
           PATCH_OPTIONAL: ${{ contains(inputs.kernel_repo, 'moon_sm8250') && '0' || '1' }}
         run: bash scripts/configure.sh
+
+      - name: Align kernel config with MIUI 13 (TwT test)
+        run: |
+          set -euo pipefail
+          KERNEL_DIR="$GITHUB_WORKSPACE/kernel"
+          OUT="$GITHUB_WORKSPACE/out"
+          DIST="$GITHUB_WORKSPACE/dist"
+          export PATH="$HOME/aosp-clang/bin:$PATH"
+
+          "$KERNEL_DIR/scripts/config" --file "$OUT/.config" \
+            -e TASK_DELAY_ACCT \
+            -d ARM64_LSE_ATOMICS \
+            -e RELOCATABLE \
+            -e RANDOMIZE_BASE \
+            -e RANDOMIZE_MODULE_REGION_FULL \
+            -e UNMAP_KERNEL_AT_EL0 \
+            -e HARDEN_BRANCH_PREDICTOR \
+            -e FORTIFY_SOURCE
+
+          make -C "$KERNEL_DIR" \
+            O="$OUT" \
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            olddefconfig
+
+          cp -f "$OUT/.config" "$DIST/config-final.txt"
+
+          echo "=== Verify MIUI 13 aligned options ==="
+          grep -E 'CONFIG_(TASK_DELAY_ACCT|ARM64_LSE_ATOMICS|RELOCATABLE|RANDOMIZE_BASE|RANDOMIZE_MODULE_REGION_FULL|UNMAP_KERNEL_AT_EL0|HARDEN_BRANCH_PREDICTOR|FORTIFY_SOURCE)[= ]' "$OUT/.config" || true
 
       - name: Build kernel Image
         env:
